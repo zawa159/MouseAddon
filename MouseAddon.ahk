@@ -1,56 +1,109 @@
-;ƒgƒŒƒCƒAƒCƒRƒ“‚Ì•ÏX
-TraySetIcon(A_ScriptDir "\src\icon_160672_256.png")
-
-; ƒuƒ‰ƒEƒU‚ÌƒOƒ‹[ƒvì¬ (Opera = Chrome_WidgetWin_1)
-GroupAdd("Browser", "ahk_class Chrome_WidgetWin_1")
-GroupAdd("Browser", "ahk_class MozillaWindowClass")
-
-;w’è‚µ‚½ƒuƒ‰ƒEƒU‚Ì‚İ‚Å“®ì
-#HotIf WinActive("ahk_class Browser")
-
-/***************************************************************
-     ¶ƒXƒNƒ[ƒ‹‚Æ‰EƒXƒNƒ[ƒ‹“®ìİ’è
-****************************************************************/
-
+ï»¿#Requires AutoHotkey v2.0
 #SingleInstance Force
 
-; MB5iƒ}ƒEƒX5ƒ{ƒ^ƒ“j‚Å¶ƒXƒNƒ[ƒ‹
-XButton2::
-{
-    while GetKeyState("XButton2", "P") ; MB5‚ª‰Ÿ‚³‚ê‚Ä‚¢‚éŠÔŒJ‚è•Ô‚·
-    {
-        Send("{WheelLeft}") ; ¶ƒXƒNƒ[ƒ‹
-        Sleep(50) ; ƒXƒNƒ[ƒ‹ŠÔŠui’²®‰Â”\j
+; åˆæœŸè¨­å®š
+TraySetIcon(A_ScriptDir "\src\icon_160672_256.png")
+CoordMode("Mouse", "Screen")
+SendMode("Event")
+SetMouseDelay(0)
+
+SCROLL_INTERVAL := 50
+DRAG_THRESHOLD := 5
+DRAG_CHECK_INTERVAL := 10
+
+; idle / pending / wheel / drag
+rightMode := "idle"
+OnExit(ReleaseMouse)
+
+; æ°´å¹³ã‚¹ã‚¯ãƒ­ãƒ¼ãƒ«
+XButton1::ScrollHorizontal("XButton1", "WheelRight")
+XButton2::ScrollHorizontal("XButton2", "WheelLeft")
+
+; å³ãƒœã‚¿ãƒ³ã®ç‰©ç†å…¥åŠ›ã‚’åˆ¶å¾¡
+*RButton::HandleRightButton()
+*RButton Up::return
+
+; å³ãƒœã‚¿ãƒ³æŠ¼ä¸‹ä¸­ã®ã‚¿ãƒ–åˆ‡ã‚Šæ›¿ãˆ
+#HotIf GetKeyState("RButton", "P") && (rightMode = "pending" || rightMode = "wheel")
+*WheelDown::SwitchTab("^{Tab}")
+*WheelUp::SwitchTab("^+{Tab}")
+#HotIf
+
+; ç·Šæ€¥çµ‚äº†ï¼šCtrl + Alt + F12
+^!F12::ExitApp()
+
+; æ°´å¹³ã‚¹ã‚¯ãƒ­ãƒ¼ãƒ«å‡¦ç†
+ScrollHorizontal(button, direction) {
+    global SCROLL_INTERVAL
+
+    while (GetKeyState(button, "P")) {
+        Send("{" direction "}")
+        Sleep(SCROLL_INTERVAL)
     }
-  return
 }
 
-; MB4iƒ}ƒEƒX4ƒ{ƒ^ƒ“j‚Å‰EƒXƒNƒ[ƒ‹
-XButton1::
-{
-    while GetKeyState("XButton1", "P") ; MB4‚ª‰Ÿ‚³‚ê‚Ä‚¢‚éŠÔŒJ‚è•Ô‚·
-    {
-        Send("{WheelRight}") ; ‰EƒXƒNƒ[ƒ‹
-        Sleep(50) ; ƒXƒNƒ[ƒ‹ŠÔŠui’²®‰Â”\j
+; å³ã‚¯ãƒªãƒƒã‚¯ãƒ»ãƒ‰ãƒ©ãƒƒã‚°å‡¦ç†
+HandleRightButton() {
+    global rightMode, DRAG_THRESHOLD, DRAG_CHECK_INTERVAL
+
+    Critical("On")
+    MouseGetPos(&startX, &startY)
+    rightMode := "pending"
+    Critical("Off")
+
+    ; å³ãƒœã‚¿ãƒ³æŠ¼ä¸‹ä¸­ã‹ã¤åˆ¤å®šå¾…ã¡ã®é–“ã®ã¿ç¹°ã‚Šè¿”ã™
+    while (GetKeyState("RButton", "P") && rightMode = "pending") {
+        MouseGetPos(&currentX, &currentY)
+        distanceX := Abs(currentX - startX)
+        distanceY := Abs(currentY - startY)
+
+        if (distanceX >= DRAG_THRESHOLD || distanceY >= DRAG_THRESHOLD) {
+            Critical("On")
+            if (rightMode = "pending" && GetKeyState("RButton", "P")) {
+                rightMode := "drag"
+                MouseMove(startX, startY, 0)
+                Click("Right Down")
+                MouseMove(currentX, currentY, 0)
+            }
+            Critical("Off")
+        }
+
+        Sleep(DRAG_CHECK_INTERVAL)
     }
-  return
+
+    ; ç‰©ç†çš„ãªå³ãƒœã‚¿ãƒ³ã®è§£æ”¾ã‚’å¾…ã¤
+    KeyWait("RButton")
+
+    Critical("On")
+    if (rightMode = "pending") {
+        ; é€šå¸¸ã®å³ã‚¯ãƒªãƒƒã‚¯
+        Click("Right")
+    } else if (rightMode = "drag") {
+        ; ãƒ‰ãƒ©ãƒƒã‚°çµ‚äº†
+        Click("Right Up")
+    }
+    ; wheel ã®å ´åˆã¯å³ã‚¯ãƒªãƒƒã‚¯ã‚’é€ä¿¡ã—ãªã„
+    rightMode := "idle"
+    Critical("Off")
 }
 
-/***************************************************************
-    ‰Eƒ{ƒ^ƒ“ { ƒzƒC[ƒ‹ ƒ^ƒuØ‚è‘Ö‚¦“®ìİ’è
-****************************************************************/
+; ã‚¿ãƒ–åˆ‡ã‚Šæ›¿ãˆå‡¦ç†
+SwitchTab(shortcut) {
+    global rightMode
 
-;({‰Eƒ{ƒ^ƒ“} && {ƒ}ƒEƒXƒzƒC[ƒ‹Down})‰ETabØ‚è‘Ö‚¦
-~RButton & WheelDown::
-{
-    send("^{Tab}")
-  return
+    Critical("On")
+    if (GetKeyState("RButton", "P") && (rightMode = "pending" || rightMode = "wheel")) {
+        rightMode := "wheel"
+        Send(shortcut)
+    }
+    Critical("Off")
 }
 
-;({‰Eƒ{ƒ^ƒ“} && {ƒ}ƒEƒXƒzƒC[ƒ‹UP})¶TabØ‚è‘Ö‚¦
-~RButton & WheelUP::
-{
-    send("^+{Tab}")
-  return
-}
+; çµ‚äº†æ™‚ã«å³ãƒœã‚¿ãƒ³ã‚’è§£æ”¾
+ReleaseMouse(exitReason, exitCode) {
+    global rightMode
 
+    if (rightMode = "drag") {
+        Click("Right Up")
+    }
+}
