@@ -11,8 +11,10 @@ SCROLL_INTERVAL := 50
 DRAG_THRESHOLD := 5
 DRAG_CHECK_INTERVAL := 10
 
-; idle / pending / wheel / drag / cancelled
+; idle / activating / pending / wheel / drag / cancelled
 rightMode := "idle"
+rightWindow := 0
+rightWheelQueue := []
 OnExit(ReleaseMouse)
 
 ; マウス操作拡張の対象アプリケーション（ホワイトリスト）
@@ -31,15 +33,16 @@ GroupAdd("AllowedApps", "ahk_exe sakura.exe")
 XButton1::ScrollHorizontal("XButton1", "WheelRight")
 XButton2::ScrollHorizontal("XButton2", "WheelLeft")
 
-; 右ボタンの物理入力を制御
+; 右ボタンはカーソル下の対象ウィンドウで有効化
+#HotIf GetAllowedMouseWindow() != 0
 *RButton::HandleRightButton()
 
 ; 操作中のボタン解放はフォーカスが変わっても捕捉する
-#HotIf WinActive("ahk_group AllowedApps") || rightMode != "idle"
+#HotIf rightMode != "idle"
 *RButton Up::return
 
-; 右ボタン押下中のタブ切り替え
-#HotIf WinActive("ahk_group AllowedApps") && GetKeyState("RButton", "P") && (rightMode = "pending" || rightMode = "wheel")
+; フォーカス処理中もホイール入力を受け付ける
+#HotIf CanSwitchTab()
 *WheelDown::SwitchTab("^{Tab}")
 *WheelUp::SwitchTab("^+{Tab}")
 #HotIf
@@ -57,20 +60,70 @@ ScrollHorizontal(button, direction) {
     }
 }
 
+; カーソル下のウィンドウがホワイトリスト対象か確認
+GetAllowedMouseWindow() {
+    MouseGetPos(, , &hwnd)
+    if (hwnd && WinExist("ahk_id " hwnd " ahk_group AllowedApps")) {
+        return hwnd
+    }
+    return 0
+}
+
+; ホイール入力の受付条件
+CanSwitchTab() {
+    global rightMode, rightWindow
+
+    if (!rightWindow || !GetKeyState("RButton", "P")) {
+        return false
+    }
+    if (rightMode = "activating") {
+        return true
+    }
+    return (rightMode = "pending" || rightMode = "wheel") && WinActive("ahk_id " rightWindow)
+}
+
 ; 右クリック・ドラッグ処理
 HandleRightButton() {
-    global rightMode, DRAG_THRESHOLD, DRAG_CHECK_INTERVAL
+    global rightMode, rightWindow, rightWheelQueue, DRAG_THRESHOLD, DRAG_CHECK_INTERVAL
 
     Critical("On")
-    startWindow := WinActive("ahk_group AllowedApps")
-    if (!startWindow) {
-        Critical("Off")
-        KeyWait("RButton")
-        return
-    }
+    startWindow := GetAllowedMouseWindow()
     MouseGetPos(&startX, &startY)
-    rightMode := "pending"
+    rightWindow := startWindow
+    rightWheelQueue := []
+    rightMode := startWindow ? "activating" : "cancelled"
     Critical("Off")
+
+    ; フォーカス処理中はホイール入力の割り込みを許可する
+    Sleep(-1)
+    if (startWindow) {
+        try {
+            if (!WinActive("ahk_id " startWindow)) {
+                WinActivate("ahk_id " startWindow)
+            }
+        } catch {
+            ; 取得失敗時は下のアクティブ判定で操作を取り消す
+        }
+    }
+
+    ; 待機中のホイール入力を状態確定前に処理する
+    Sleep(-1)
+    Critical("On")
+    if (startWindow && WinActive("ahk_id " startWindow)) {
+        rightMode := rightWheelQueue.Length ? "wheel" : "pending"
+
+        ; 対象がアクティブになってから保存した操作を順番に実行
+        for shortcut in rightWheelQueue {
+            if (WinActive("ahk_id " startWindow)) {
+                SendInput(shortcut)
+            }
+        }
+    } else {
+        rightMode := "cancelled"
+    }
+    rightWheelQueue := []
+    Critical("Off")
+    Sleep(-1)
 
     ; 右ボタン押下中かつ判定待ちの間のみ繰り返す
     while (GetKeyState("RButton", "P") && rightMode = "pending" && WinActive("ahk_id " startWindow)) {
@@ -99,6 +152,7 @@ HandleRightButton() {
 
     ; 物理的な右ボタンの解放を待つ
     KeyWait("RButton")
+    Sleep(-1)
 
     Critical("On")
     if (rightMode = "pending" && WinActive("ahk_id " startWindow)) {
@@ -110,17 +164,23 @@ HandleRightButton() {
     }
     ; wheel の場合は右クリックを送信しない
     rightMode := "idle"
+    rightWindow := 0
+    rightWheelQueue := []
     Critical("Off")
 }
 
 ; タブ切り替え処理
 SwitchTab(shortcut) {
-    global rightMode
+    global rightMode, rightWindow, rightWheelQueue
 
     Critical("On")
-    if (WinActive("ahk_group AllowedApps") && GetKeyState("RButton", "P") && (rightMode = "pending" || rightMode = "wheel")) {
+    if (rightWindow && rightMode = "activating") {
+        ; フォーカス完了まではキーを送信せず、操作だけ保存する
+        rightWheelQueue.Push(shortcut)
+    } else if (rightWindow && WinActive("ahk_id " rightWindow) && (rightMode = "pending" || rightMode = "wheel")) {
+        ; 受付条件を満たした入力は、ボタン解放直後でも取り消さない
         rightMode := "wheel"
-        Send(shortcut)
+        SendInput(shortcut)
     }
     Critical("Off")
 }
