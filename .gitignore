@@ -1,0 +1,6 @@
+# Local artifacts and credentials
+*.zip
+*.tmp
+.env
+.env.*
+/e2e/.auth/
