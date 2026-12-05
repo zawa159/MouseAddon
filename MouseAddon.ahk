@@ -34,7 +34,7 @@ XButton1::ScrollHorizontal("XButton1", "WheelRight")
 XButton2::ScrollHorizontal("XButton2", "WheelLeft")
 
 ; 右ボタンはカーソル下の対象ウィンドウで有効化
-#HotIf GetAllowedMouseWindow() != 0
+#HotIf CanStartRightButton()
 *RButton::HandleRightButton()
 
 ; 操作中のボタン解放はフォーカスが変わっても捕捉する
@@ -67,6 +67,52 @@ GetAllowedMouseWindow() {
         return hwnd
     }
     return 0
+}
+
+; メニューが入力を受けている間は右ボタンをアプリへ通す。
+CanStartRightButton() {
+    hwnd := GetAllowedMouseWindow()
+    return hwnd && !IsContextMenuActive(hwnd)
+}
+
+IsContextMenuActive(hwnd) {
+    ; 先頭は cbSize と flags、その後に HWND が 6 個と RECT が続く。
+    static info := Buffer(8 + 6 * A_PtrSize + 16, 0)
+    NumPut("UInt", info.Size, info)
+    thread := DllCall("User32\GetWindowThreadProcessId", "Ptr", hwnd, "Ptr", 0, "UInt")
+    if !thread || !DllCall("User32\GetGUIThreadInfo", "UInt", thread, "Ptr", info, "Int") {
+        return false
+    }
+    ; GUI_INMENUMODE / GUI_SYSTEMMENUMODE / GUI_POPUPMENUMODE
+    if (NumGet(info, 4, "UInt") & 0x1C) {
+        return true
+    }
+
+    ; Chromium などの自前メニューはネイティブのメニューフラグを立てない。
+    capture := NumGet(info, 8 + 2 * A_PtrSize, "Ptr")
+    if !capture {
+        return false
+    }
+    capturedPopup := DllCall("User32\GetAncestor", "Ptr", capture, "UInt", 2, "Ptr")  ; GA_ROOT
+    owner := GetMenuPopupOwner(capturedPopup)
+    ; サブメニューは同じ所有元の別ポップアップになることがある。
+    return owner && (hwnd = capturedPopup || GetMenuPopupOwner(hwnd) = owner)
+}
+
+GetMenuPopupOwner(hwnd) {
+    if !hwnd {
+        return 0
+    }
+    style := DllCall("User32\GetWindowLongW", "Ptr", hwnd, "Int", -16, "UInt")  ; GWL_STYLE
+    if !(style & 0x80000000) {  ; WS_POPUP
+        return 0
+    }
+    exStyle := DllCall("User32\GetWindowLongW", "Ptr", hwnd, "Int", -20, "UInt")  ; GWL_EXSTYLE
+    ; メニューのポップアップは所有元を持ち、アクティブ化しないツールウィンドウ。
+    if ((exStyle & 0x08000080) != 0x08000080) {  ; WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+        return 0
+    }
+    return DllCall("User32\GetWindow", "Ptr", hwnd, "UInt", 4, "Ptr")  ; GW_OWNER
 }
 
 ; ホイール入力の受付条件
