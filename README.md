@@ -18,6 +18,18 @@ Windows のマウス操作を補助する AutoHotkey v2 のスクリプトです
 
 このコマンドは Git の作業ブランチを切り替えず、修正前 `d96ead6` と現在の `MouseAddon.ahk` を比較します。AutoHotkey のインストール先が異なる場合は `-AutoHotkey` に実行ファイルのパスを指定します。結果の JSON と各テストコピーは Git 対象外の `.local/regression-*` に出力されます。テストは普段使いのアプリや稼働中の MouseAddon を終了せず、専用ウィンドウを対象とします。入力は合成し、AutoHotkey が持つ物理ボタン状態だけを試験用の共有メモリで置き換えます。
 
+### サクラエディタの連続タブ切り替え試験
+
+AutoHotkey v2 とサクラエディタが必要です。既にサクラエディタが動作している場合は終了して、試験中はPCのマウスとキーボードを操作しないでください。実行ファイルの場所は環境に合わせて指定します。
+
+```powershell
+& 'C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe' .\tests\Test-SakuraTabs.ahk 'C:\Program Files (x86)\sakura\sakura.exe'
+```
+
+専用のコピーと設定を使用し、左右・高速連続・非アクティブ側・別グループと対象外へのフォーカス移動での動作を確認します。結果は `.local/sakura-regression-*/result.txt` に記録されます。詳細は [BUG-MA-02](TASKS.md#bug-ma-02-サクラエディタの連続タブ切り替え) を参照してください。
+
+サクラエディタが64 bit版の場合は64 bit版の AutoHotkey v2 を利用してください。
+
 ### 物理マウスでの比較
 
 同じPC、マウス、アプリ、タブ数、ウィンドウ配置を使い、現在利用中の版と開発版を順に確認します。切り替え時は通知領域で実行中の MouseAddon を終了してから次の版を起動します。
