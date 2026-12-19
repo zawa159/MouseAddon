@@ -14,6 +14,8 @@ DRAG_CHECK_INTERVAL := 10
 ; idle / activating / pending / wheel / drag / cancelled
 rightMode := "idle"
 rightWindow := 0
+rightNextWindow := 0
+rightTabDeadline := 0
 rightWheelQueue := []
 OnExit(ReleaseMouse)
 
@@ -125,17 +127,146 @@ CanSwitchTab() {
     if (rightMode = "activating") {
         return true
     }
-    return (rightMode = "pending" || rightMode = "wheel") && WinActive("ahk_id " rightWindow)
+    return (rightMode = "pending" || rightMode = "wheel") && IsTabWindowActive()
+}
+
+; サクラエディタはタブごとに別のトップレベルウィンドウを持つ。
+; 直前の操作で指定したタブの HWND に限って、フォーカスの移動を許可する。
+IsTabWindowActive() {
+    global rightWindow, rightNextWindow, rightMode
+    return WinActive("ahk_id " rightWindow)
+        || (rightMode = "wheel" && rightNextWindow && (WinActive("ahk_id " rightNextWindow) || !WinExist("A")))
+}
+
+; フォーカスの切り替え中もホイールを順番に受け付ける。
+ProcessTabQueue() {
+    global rightWindow, rightNextWindow, rightTabDeadline, rightWheelQueue, rightMode
+
+    if (rightNextWindow) {
+        if WinActive("ahk_id " rightNextWindow) {
+            rightWindow := rightNextWindow
+            rightNextWindow := 0
+        } else if ((WinActive("ahk_id " rightWindow) || !WinExist("A")) && A_TickCount < rightTabDeadline) {
+            ; サクラエディタは切り替え途中にアクティブ HWND が一時的に 0 になる。
+            return
+        } else {
+            rightMode := "cancelled"
+        }
+    }
+
+    while (rightMode = "wheel" && rightWheelQueue.Length && WinActive("ahk_id " rightWindow)) {
+        shortcut := rightWheelQueue.RemoveAt(1)
+        rightNextWindow := GetSakuraTabTarget(rightWindow, shortcut)
+        ; タブ情報の取得中にフォーカスが変わった場合もキーを送らない。
+        if !WinActive("ahk_id " rightWindow) {
+            break
+        }
+        SendInput(shortcut)
+        if (rightNextWindow) {
+            rightTabDeadline := A_TickCount + 500
+            SetTimer(CheckTabTransition, 10)
+            return
+        }
+    }
+
+    rightNextWindow := 0
+    rightWheelQueue := []
+    SetTimer(CheckTabTransition, 0)
+}
+
+CheckTabTransition() {
+    Critical("On")
+    ProcessTabQueue()
+    Critical("Off")
+}
+
+; サクラエディタのタブコントロールには各編集ウィンドウの HWND が
+; TCITEM.lParam に保持されている。別グループへのフォーカス移動は許可しない。
+GetSakuraTabTarget(hwnd, shortcut) {
+    try {
+        if (WinGetProcessName(hwnd) != "sakura.exe" || !InStr(WinGetClass(hwnd), "TextEditorWindow", true)) {
+            return 0
+        }
+        tab := ControlGetHwnd("SysTabControl321", hwnd)
+        count := SendMessage(0x1304, 0, 0, tab, , , , , 100)  ; TCM_GETITEMCOUNT
+        selected := SendMessage(0x130B, 0, 0, tab, , , , , 100)  ; TCM_GETCURSEL
+        if (count < 2 || selected < 0 || selected >= count) {
+            return 0
+        }
+        if (ReadSakuraTabHwnd(tab, selected) != hwnd) {
+            return 0
+        }
+        direction := shortcut = "^{Tab}" ? 1 : -1
+        index := Mod(selected + direction + count, count)
+        target := ReadSakuraTabHwnd(tab, index)
+        if (target && target != hwnd && WinGetProcessName(target) = "sakura.exe"
+            && WinGetClass(target) = WinGetClass(hwnd)) {
+            return target
+        }
+    } catch {
+        ; タブ情報を取得できない場合は従来の HWND 判定を維持する。
+    }
+    return 0
+}
+
+ReadSakuraTabHwnd(tab, index) {
+    pid := WinGetPID(tab)
+    ; PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE
+    process := DllCall("OpenProcess", "UInt", 0x438, "Int", false, "UInt", pid, "Ptr")
+    if !process {
+        return 0
+    }
+    remote := 0
+    try {
+        if !DllCall("IsWow64Process", "Ptr", process, "Int*", &wow64 := 0) {
+            return 0
+        }
+        ; TCITEMW の lParam オフセットは対象プロセスのビット数に依存する。
+        pointerSize := A_Is64bitOS && !wow64 ? 8 : 4
+        if (pointerSize > A_PtrSize) {
+            return 0
+        }
+        offset := pointerSize = 8 ? 32 : 24
+        item := Buffer(offset + pointerSize, 0)
+        NumPut("UInt", 0x8, item)  ; TCIF_PARAM
+        remote := DllCall("VirtualAllocEx", "Ptr", process, "Ptr", 0, "UPtr", item.Size,
+            "UInt", 0x3000, "UInt", 0x04, "Ptr")  ; MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE
+        if !remote || !DllCall("WriteProcessMemory", "Ptr", process, "Ptr", remote,
+            "Ptr", item, "UPtr", item.Size, "Ptr", 0) {
+            return 0
+        }
+        ; TCM_GETITEMW。タイムアウト後に受信側が書き込む可能性がある。
+        try {
+            if !SendMessage(0x133C, index, remote, tab, , , , , 100) {
+                return 0
+            }
+        } catch {
+            ; 遅延した書き込みによる破損を避けるため、領域は対象プロセスの終了まで残す。
+            remote := 0
+            return 0
+        }
+        if !DllCall("ReadProcessMemory", "Ptr", process, "Ptr", remote,
+            "Ptr", item, "UPtr", item.Size, "Ptr", 0) {
+            return 0
+        }
+        return NumGet(item, offset, pointerSize = 8 ? "UInt64" : "UInt")
+    } finally {
+        if remote {
+            DllCall("VirtualFreeEx", "Ptr", process, "Ptr", remote, "UPtr", 0, "UInt", 0x8000)
+        }
+        DllCall("CloseHandle", "Ptr", process)
+    }
 }
 
 ; 右クリック・ドラッグ処理
 HandleRightButton() {
-    global rightMode, rightWindow, rightWheelQueue, DRAG_THRESHOLD, DRAG_CHECK_INTERVAL
+    global rightMode, rightWindow, rightNextWindow, rightWheelQueue, DRAG_THRESHOLD, DRAG_CHECK_INTERVAL
 
     Critical("On")
     startWindow := GetAllowedMouseWindow()
     MouseGetPos(&startX, &startY)
     rightWindow := startWindow
+    rightNextWindow := 0
     rightWheelQueue := []
     rightMode := startWindow ? "activating" : "cancelled"
     Critical("Off")
@@ -159,15 +290,11 @@ HandleRightButton() {
         rightMode := rightWheelQueue.Length ? "wheel" : "pending"
 
         ; 対象がアクティブになってから保存した操作を順番に実行
-        for shortcut in rightWheelQueue {
-            if (WinActive("ahk_id " startWindow)) {
-                SendInput(shortcut)
-            }
-        }
+        ProcessTabQueue()
     } else {
         rightMode := "cancelled"
+        rightWheelQueue := []
     }
-    rightWheelQueue := []
     Critical("Off")
     Sleep(-1)
 
@@ -199,6 +326,10 @@ HandleRightButton() {
     ; 物理的な右ボタンの解放を待つ
     KeyWait("RButton")
     Sleep(-1)
+    ; 解放前に受付済みのホイールは、切り替え完了後に順次処理する。
+    while (rightMode = "wheel" && rightWheelQueue.Length) {
+        Sleep(10)
+    }
 
     Critical("On")
     if (rightMode = "pending" && WinActive("ahk_id " startWindow)) {
@@ -211,7 +342,9 @@ HandleRightButton() {
     ; wheel の場合は右クリックを送信しない
     rightMode := "idle"
     rightWindow := 0
+    rightNextWindow := 0
     rightWheelQueue := []
+    SetTimer(CheckTabTransition, 0)
     Critical("Off")
 }
 
@@ -223,10 +356,11 @@ SwitchTab(shortcut) {
     if (rightWindow && rightMode = "activating") {
         ; フォーカス完了まではキーを送信せず、操作だけ保存する
         rightWheelQueue.Push(shortcut)
-    } else if (rightWindow && WinActive("ahk_id " rightWindow) && (rightMode = "pending" || rightMode = "wheel")) {
+    } else if (rightWindow && IsTabWindowActive() && (rightMode = "pending" || rightMode = "wheel")) {
         ; 受付条件を満たした入力は、ボタン解放直後でも取り消さない
         rightMode := "wheel"
-        SendInput(shortcut)
+        rightWheelQueue.Push(shortcut)
+        ProcessTabQueue()
     }
     Critical("Off")
 }
