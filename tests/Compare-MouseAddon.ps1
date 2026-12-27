@@ -30,9 +30,24 @@ function New-TestCopy([string]$Source, [string]$Label) {
     $testCopy = [regex]::Replace($Source, $groupPattern, (($allowed -join $nl) + $nl))
     $adapter = @"
 testMapping := DllCall("OpenFileMappingW", "UInt", 6, "Int", 0, "WStr", "$mapping", "Ptr")
-testKeys := DllCall("MapViewOfFile", "Ptr", testMapping, "UInt", 6, "UInt", 0, "UInt", 0, "UPtr", 12, "Ptr")
+testKeys := DllCall("MapViewOfFile", "Ptr", testMapping, "UInt", 6, "UInt", 0, "UInt", 0, "UPtr", 16, "Ptr")
 if !testKeys
     ExitApp(102)
+"@
+    # Use the two allowed forms as taskbars only during the taskbar cases.
+    $testCopy = $testCopy.Replace('WinGetClass(root)', 'TestWindowClass(root)')
+    $testCopy += @"
+
+TestWindowClass(hwnd) {
+    global testKeys
+    if NumGet(testKeys, 12, "UInt") {
+        if hwnd = $($fixture.WindowA)
+            return "Shell_TrayWnd"
+        if hwnd = $($fixture.WindowB)
+            return "Shell_SecondaryTrayWnd"
+    }
+    return WinGetClass(hwnd)
+}
 "@
     # Synthesized input cannot update AutoHotkey's physical state. Adapt only
     # the physical reads and matching wait in the isolated, test-only copies.
@@ -127,6 +142,27 @@ function Measure-Click([string]$Case, [string]$Target, [int]$Hold, [int]$Distanc
     }
 }
 
+function Measure-Taskbar([string]$Target) {
+    Reset-Target $Target 'outside'
+    $fixture.SimulateTaskbars = $true
+    try {
+        [void]$fixture.Right($true)
+        $fixture.Delay(80)
+        $during = $fixture.Take()
+        $handled = $fixture.HandlingRight
+        [void]$fixture.Right($false)
+        $fixture.Delay(120)
+        $fixture.WaitIdle()
+        $after = $fixture.Take()
+        [pscustomobject]@{
+            Case="taskbar-$Target"; Handled=$handled; RightLatched=$fixture.LogicalRightDown
+            Down=@(Get-Events $during 'right-down' $Target).Count
+            Up=@(Get-Events $after 'right-up' $Target).Count
+            Context=@(Get-Events $after 'context' $Target).Count
+        }
+    } finally { $fixture.SimulateTaskbars = $false }
+}
+
 function Measure-Popup {
     Reset-Target 'A'
     $fixture.ShowPopup()
@@ -214,6 +250,9 @@ function Run-Version([string]$Label, [string]$Source) {
                 Measure-Gesture 'rapid-alternating' 'A' 'A' 5 2 @(-1,1,-1,1,-1,1)
                 Measure-Gesture 'focus-A' 'A' 'B' 2 5 @(-1,1,-1)
                 Measure-Gesture 'focus-B' 'B' 'A' 2 5 @(1,-1,1)
+                Measure-Taskbar 'A'
+                Measure-Taskbar 'B'
+                Measure-Gesture 'after-taskbar' 'A' 'outside' 10 8 @(-1,1)
                 Measure-Click 'short' 'A' 20 0
                 Measure-Click 'long' 'A' 260 0
                 Measure-Click 'below-threshold' 'A' 32 4
@@ -274,6 +313,7 @@ try {
     foreach ($version in @($report | Where-Object Version -eq 'worktree')) {
         foreach ($row in $version.Results) {
             $valid = switch -Wildcard ($row.Case) {
+                'taskbar-*' { !$row.Handled -and !$row.RightLatched -and $row.Down -eq 1 -and $row.Up -eq 1 -and $row.Context -eq 1; break }
                 'popup' { $row.Down -eq 1 -and $row.Up -eq 1 -and $row.Left -eq 1 -and $row.Wheel -eq 1 -and $row.Tabs -eq 0; break }
                 'native-left' { $row.Closes -eq 1 -and $row.Choice -eq '1' -and $row.Tabs -eq 0; break }
                 'native-right' { $row.Closes -eq 1 -and $row.Choice -eq '1' -and $row.Tabs -eq 0; break }

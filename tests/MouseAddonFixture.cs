@@ -105,7 +105,7 @@ public sealed class MouseAddonFixture : IDisposable
     {
         initialCursor = Cursor.Position;
         initialFocus = GetForegroundWindow();
-        mapping = MemoryMappedFile.CreateNew(mappingName, 12);
+        mapping = MemoryMappedFile.CreateNew(mappingName, 16);
         keys = mapping.CreateViewAccessor();
         thread = new Thread(() => {
             var area = Screen.PrimaryScreen.WorkingArea;
@@ -204,6 +204,8 @@ public sealed class MouseAddonFixture : IDisposable
 
     public void ResetDrag() { keys.Write(8, 0); }
     public bool DragEntered { get { return keys.ReadInt32(8) != 0; } }
+    public bool SimulateTaskbars { set { keys.Write(12, value ? 1 : 0); } }
+    public bool HandlingRight { get { return keys.ReadInt32(4) != 0; } }
     public bool LogicalRightDown { get { return GetAsyncKeyState(2) < 0; } }
 
     public void WaitRightStarted()
