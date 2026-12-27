@@ -71,10 +71,25 @@ GetAllowedMouseWindow() {
     return 0
 }
 
-; メニューが入力を受けている間は右ボタンをアプリへ通す。
+; タスクバーとメニューでは押下から解放まで標準の右ボタン操作を通す。
 CanStartRightButton() {
     hwnd := GetAllowedMouseWindow()
-    return hwnd && !IsContextMenuActive(hwnd)
+    return hwnd && !IsTaskbarWindow(hwnd) && !IsContextMenuActive(hwnd)
+}
+
+IsTaskbarWindow(hwnd) {
+    ; 子要素でも親をたどり、通常のエクスプローラーとは区別する。
+    root := DllCall("User32\GetAncestor", "Ptr", hwnd, "UInt", 2, "Ptr")  ; GA_ROOT
+    if !root {
+        return true
+    }
+    try {
+        className := WinGetClass(root)
+        return className = "Shell_TrayWnd" || className = "Shell_SecondaryTrayWnd"
+    } catch TargetError {
+        ; 判定中に対象が閉じた場合も押下を捕捉しない。
+        return true
+    }
 }
 
 IsContextMenuActive(hwnd) {
